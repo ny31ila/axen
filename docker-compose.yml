@@ -1,0 +1,111 @@
+services:
+  # --- Nginx Service (Reverse Proxy and Static File Server) ---
+  service-nginx:
+    build:
+      context: ./service-nginx
+    ports:
+      - "80:80" # Expose Nginx on the standard HTTP port
+    volumes:
+      - static_volume:/app/staticfiles # Mount the shared volume for static files
+      - media_volume:/app/mediafiles # Mount the shared volume for media files
+    depends_on:
+      - service-backend
+    restart: unless-stopped
+    networks:
+      - nexa-network
+
+  # --- Django Application Service (Gunicorn) ---
+  service-backend:
+    build:
+      context: ./service-backend
+      dockerfile: Dockerfile
+    command: sh ./entrypoint.sh gunicorn
+    volumes:
+      - ./service-backend:/app # Mount source code for development
+      - static_volume:/app/staticfiles # Mount the shared volume for static files
+      - media_volume:/app/mediafiles # Mount the shared volume for media files
+    expose:
+      - "8000" # Expose port 8000 to the internal network, but not to the host
+    env_file:
+      - .env # Load environment variables from .env file
+    depends_on:
+      service-redis:
+        condition: service_healthy
+      service-postgres:
+        condition: service_healthy
+    restart: unless-stopped
+    networks:
+      - nexa-network
+
+  # --- PostgreSQL Database Service ---
+  service-postgres:
+    image: postgres:15-alpine
+    volumes:
+      - postgres_data:/var/lib/postgresql/data # Persist database data
+    environment:
+      # These variables are required by the postgres image to initialize the database
+      - POSTGRES_DB=${DB_NAME}
+      - POSTGRES_USER=${DB_USER}
+      - POSTGRES_PASSWORD=${DB_PASSWORD}
+    expose:
+      - "5432" # Expose the default postgres port to the internal network
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U $$POSTGRES_USER -d $$POSTGRES_DB -h localhost"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    restart: unless-stopped
+    networks:
+      - nexa-network
+
+  # --- Redis Service (Message Broker for Celery) ---
+  service-redis:
+    image: redis:7-alpine
+    expose:
+      - "6379" # Expose Redis port to the internal network
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+      start_period: 5s
+    restart: unless-stopped
+    networks:
+      - nexa-network
+
+  # --- Celery Worker Service ---
+  service-celery:
+    build:
+      context: ./service-backend
+      dockerfile: Dockerfile
+    command: sh ./entrypoint.sh celery worker --loglevel=info --concurrency=1
+    volumes:
+      - ./service-backend:/app # Mount source code for development
+    env_file:
+      - .env
+    depends_on:
+      service-redis:
+        condition: service_healthy
+      service-postgres:
+        condition: service_healthy
+      service-backend:
+        condition: service_started
+    restart: unless-stopped
+    networks:
+      - nexa-network
+
+
+# --- Volumes for data persistence ---
+volumes:
+  postgres_data:
+    driver: local
+  static_volume:
+    driver: local
+  media_volume:
+    driver: local
+
+# --- Network for service-to-service communication ---
+networks:
+  nexa-network:
+    driver: bridge

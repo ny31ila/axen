@@ -1,0 +1,5 @@
+/**/.env
+/**/venv_nexa/
+# /**/__pycache__/
+/**/staticfiles/
+/**/mediafiles/
